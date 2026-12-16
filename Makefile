@@ -4,7 +4,12 @@ DEV_CLUSTER ?= poc-dev
 PROD_CONTEXT ?= kind-$(PROD_CLUSTER)
 DEV_CONTEXT ?= kind-$(DEV_CLUSTER)
 GITOPS_REPO ?= https://github.com/victor-ln/gitops-manifests.git
+OBS_CONTEXT ?= $(DEV_CONTEXT)
 GRAFANA_CHART_VERSION ?= 15.1.0
+KPS_CHART_VERSION ?= 96.3.0
+TEMPO_CHART_VERSION ?= 3.2.2
+LOKI_CHART_VERSION ?= 22.1.1
+OTEL_COLLECTOR_CHART_VERSION ?= 0.185.0
 
 # =============================================================================
 # Orquestrador do laboratório. O PROVISIONAMENTO mora aqui; a EXECUÇÃO dos
@@ -221,6 +226,83 @@ grafana-dashboard-config:
 monitoring-forward-grafana:
 	# Abre a porta do Grafana para você acessar no navegador (localhost:3000)
 	kubectl port-forward svc/grafana 3000:80 -n monitoring
+
+.PHONY: obs-install obs-up obs-metrics-up obs-traces-up obs-logs-up obs-collector-up obs-grafana-up obs-down obs-grafana-down obs-status obs-forward-grafana obs-forward-prometheus obs-forward-alertmanager
+
+obs-install:
+	helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+	helm repo add grafana-community https://grafana-community.github.io/helm-charts
+	helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
+	helm repo update prometheus-community grafana-community open-telemetry
+
+obs-up: obs-install obs-metrics-up obs-traces-up obs-logs-up obs-collector-up obs-grafana-up
+
+obs-metrics-up: obs-install
+	helm --kube-context $(OBS_CONTEXT) upgrade --install kps prometheus-community/kube-prometheus-stack \
+	  --version $(KPS_CHART_VERSION) \
+	  --namespace observability --create-namespace \
+	  -f observability/kube-prometheus-stack-values.yaml \
+	  --wait --timeout 10m
+
+obs-traces-up: obs-install
+	helm --kube-context $(OBS_CONTEXT) upgrade --install tempo grafana-community/tempo \
+	  --version $(TEMPO_CHART_VERSION) \
+	  --namespace observability --create-namespace \
+	  -f observability/tempo-values.yaml
+
+obs-logs-up: obs-install
+	helm --kube-context $(OBS_CONTEXT) upgrade --install loki grafana-community/loki \
+	  --version $(LOKI_CHART_VERSION) \
+	  --namespace observability --create-namespace \
+	  -f observability/loki-values.yaml
+
+obs-collector-up: obs-install
+	helm --kube-context $(OBS_CONTEXT) upgrade --install otel-collector open-telemetry/opentelemetry-collector \
+	  --version $(OTEL_COLLECTOR_CHART_VERSION) \
+	  --namespace observability --create-namespace \
+	  -f observability/otel-collector-values.yaml
+
+obs-grafana-up: obs-install
+	kubectl --context $(OBS_CONTEXT) create namespace monitoring --dry-run=client -o yaml | kubectl --context $(OBS_CONTEXT) apply -f -
+	kubectl --context $(OBS_CONTEXT) create configmap k6-dashboard \
+	  --from-file=grafana-k6-dashboard.json=monitoring/grafana-k6-dashboard.json \
+	  -n monitoring --dry-run=client -o yaml | kubectl --context $(OBS_CONTEXT) apply -f -
+	helm --kube-context $(OBS_CONTEXT) upgrade --install grafana grafana-community/grafana \
+	  --version $(GRAFANA_CHART_VERSION) \
+	  --namespace monitoring \
+	  -f monitoring/grafana-values.yaml \
+	  -f observability/grafana-values.yaml
+	kubectl --context $(OBS_CONTEXT) apply -k observability/dashboards
+
+obs-down: obs-grafana-down
+	helm --kube-context $(OBS_CONTEXT) uninstall otel-collector --namespace observability --ignore-not-found
+	helm --kube-context $(OBS_CONTEXT) uninstall loki --namespace observability --ignore-not-found
+	helm --kube-context $(OBS_CONTEXT) uninstall tempo --namespace observability --ignore-not-found
+	helm --kube-context $(OBS_CONTEXT) uninstall kps --namespace observability --ignore-not-found
+	kubectl --context $(OBS_CONTEXT) -n observability delete secret kps-admission --ignore-not-found
+	kubectl --context $(OBS_CONTEXT) -n observability delete pvc storage-loki-0 storage-tempo-0 prometheus-kps-db-prometheus-kps-0 --ignore-not-found
+
+obs-grafana-down: obs-install
+	kubectl --context $(OBS_CONTEXT) delete -k observability/dashboards --ignore-not-found
+	if helm --kube-context $(OBS_CONTEXT) status grafana --namespace monitoring >/dev/null 2>&1; then \
+	  helm --kube-context $(OBS_CONTEXT) upgrade grafana grafana-community/grafana \
+	    --version $(GRAFANA_CHART_VERSION) \
+	    --namespace monitoring \
+	    -f monitoring/grafana-values.yaml; \
+	fi
+
+obs-status:
+	kubectl --context $(OBS_CONTEXT) get pods,pvc -n observability
+	kubectl --context $(OBS_CONTEXT) get pods -n monitoring
+
+obs-forward-grafana:
+	kubectl --context $(OBS_CONTEXT) port-forward svc/grafana 3000:80 -n monitoring
+
+obs-forward-prometheus:
+	kubectl --context $(OBS_CONTEXT) port-forward svc/kps-prometheus 9090:9090 -n observability
+
+obs-forward-alertmanager:
+	kubectl --context $(OBS_CONTEXT) port-forward svc/kps-alertmanager 9093:9093 -n observability
 
 # -----------------------------------------------------------------------------
 # Metrics Server (OBRIGATÓRIO antes do HPA calcular utilização de CPU)
