@@ -33,7 +33,7 @@ Desacopla o ciclo de vida do **dado** do ciclo de vida do **Pod**.
 - **Job:** roda uma tarefa até o fim e morre (`Completed`). Usado para testes de carga, migrações, etc. `restartPolicy: Never`.
 
 ## Namespaces
-"Cercadinhos" lógicos para isolar domínios: `prod-apps` (app), `security` (OpenBao), `monitoring` (observabilidade). Ferramentas de infra nunca dividem namespace com a aplicação.
+"Cercadinhos" lógicos para isolar domínios: `prod-apps` (app), `security` (OpenBao), `monitoring` (InfluxDB e Grafana), `observability` (Prometheus, Alertmanager, Tempo, Loki e o coletor OpenTelemetry). Ferramentas de infra nunca dividem namespace com a aplicação.
 
 ## Ingress & borda da rede (Ingress Controller)
 - **Service vs Ingress:** o Service expõe a app **dentro** do cluster (ClusterIP) ou numa porta de nó (NodePort). O **Ingress** é a porta de entrada **HTTP(S)** da borda: roteia por host/path (`podinfo.local` → `servico-podinfo`) e centraliza TLS.

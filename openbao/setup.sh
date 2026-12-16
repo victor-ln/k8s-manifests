@@ -2,6 +2,10 @@
 set -euo pipefail
 
 KUBE_CONTEXT="${KUBE_CONTEXT:-kind-poc-prod}"
+case "$KUBE_CONTEXT" in
+  kind-?*) ;;
+  *) echo "ERRO: contexto '$KUBE_CONTEXT' não é de um cluster kind (kind-*); abortando." >&2; exit 1 ;;
+esac
 KUBECTL=(kubectl --context "$KUBE_CONTEXT")
 
 echo "Aguardando o Kubernetes registrar os Pods (Anti-Race Condition)..."

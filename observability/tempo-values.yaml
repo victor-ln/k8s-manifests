@@ -1,0 +1,43 @@
+fullnameOverride: tempo
+
+tempo:
+  reportingEnabled: false
+  retention: 24h
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  metricsGenerator:
+    enabled: true
+    registry:
+      collection_interval: 15s
+      external_labels:
+        source: tempo
+    processor:
+      service_graphs:
+        dimensions:
+          - k8s.namespace.name
+      span_metrics:
+        dimensions:
+          - k8s.namespace.name
+    storage:
+      path: /var/tempo/generator/wal
+      remote_write:
+        - url: http://kps-prometheus.observability.svc.cluster.local:9090/api/v1/write
+          send_exemplars: true
+  overrides:
+    defaults:
+      metrics_generator:
+        processors:
+          - service-graphs
+          - span-metrics
+
+persistence:
+  enabled: true
+  enableStatefulSetAutoDeletePVC: true
+  size: 2Gi
+
+serviceMonitor:
+  enabled: true

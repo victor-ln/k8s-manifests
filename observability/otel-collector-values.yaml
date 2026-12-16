@@ -1,0 +1,126 @@
+mode: daemonset
+fullnameOverride: otel-collector
+
+image:
+  repository: otel/opentelemetry-collector-k8s
+
+presets:
+  logsCollection:
+    enabled: true
+  kubernetesAttributes:
+    enabled: true
+
+service:
+  enabled: true
+
+ports:
+  otlp:
+    hostPort: null
+  otlp-http:
+    hostPort: null
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+  metrics:
+    enabled: true
+
+serviceMonitor:
+  enabled: true
+
+networkPolicy:
+  enabled: true
+  allowIngressFrom:
+    - namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values:
+              - observability
+              - poc
+              - prod-apps
+              - argocd-app
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+config:
+  receivers:
+    jaeger: null
+    zipkin: null
+    prometheus: null
+    file_log:
+      operators:
+        - type: container
+          id: container-parser
+          max_log_size: 102400
+        - type: json_parser
+          id: json-app
+          if: 'body matches "^\\s*\\{"'
+          parse_from: body
+          parse_to: attributes
+          on_error: send_quiet
+        - type: trace_parser
+          id: trace-app
+          if: 'attributes.trace_id != nil'
+          trace_id:
+            parse_from: attributes.trace_id
+          span_id:
+            parse_from: attributes.span_id
+          on_error: send_quiet
+        - type: remove
+          id: remove-trace-id
+          if: 'attributes.trace_id != nil'
+          field: attributes.trace_id
+        - type: remove
+          id: remove-span-id
+          if: 'attributes.span_id != nil'
+          field: attributes.span_id
+  exporters:
+    debug: null
+    otlp_grpc/tempo:
+      endpoint: tempo.observability.svc.cluster.local:4317
+      tls:
+        insecure: true
+    otlp_http/prometheus:
+      endpoint: http://kps-prometheus.observability.svc.cluster.local:9090/api/v1/otlp
+    otlp_http/loki:
+      endpoint: http://loki.observability.svc.cluster.local:3100/otlp
+  service:
+    pipelines:
+      traces:
+        receivers:
+          - otlp
+        processors:
+          - memory_limiter
+          - k8s_attributes
+          - batch
+        exporters:
+          - otlp_grpc/tempo
+      metrics:
+        receivers:
+          - otlp
+        processors:
+          - memory_limiter
+          - k8s_attributes
+          - batch
+        exporters:
+          - otlp_http/prometheus
+      logs:
+        receivers:
+          - otlp
+          - file_log
+        processors:
+          - memory_limiter
+          - k8s_attributes
+          - batch
+        exporters:
+          - otlp_http/loki
