@@ -90,9 +90,13 @@ spec:
     - Ingress
   ingress:
     - from:
-        - podSelector:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+          podSelector:
             matchLabels:
               app.kubernetes.io/name: alertmanager
+              alertmanager: kps
       ports:
         - protocol: TCP
           port: 8080

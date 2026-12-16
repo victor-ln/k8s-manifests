@@ -2,10 +2,22 @@ import json
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+MAX_BODY_BYTES = 1024 * 1024
+
 
 class AlertReceiver(BaseHTTPRequestHandler):
+    timeout = 10
+
     def do_POST(self):
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        try:
+            size = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self.reject(400)
+        if size < 0:
+            return self.reject(400)
+        if size > MAX_BODY_BYTES:
+            return self.reject(413)
+        body = self.rfile.read(size)
         try:
             payload = json.loads(body)
         except ValueError:
@@ -24,6 +36,19 @@ class AlertReceiver(BaseHTTPRequestHandler):
         print(json.dumps(record, ensure_ascii=False), flush=True)
         self.send_response(200)
         self.end_headers()
+
+    def reject(self, code):
+        record = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "receiver": self.path.strip("/") or "root",
+            "rejected": code,
+            "content_length": (self.headers.get("Content-Length") or "")[:32],
+        }
+        print(json.dumps(record, ensure_ascii=False), flush=True)
+        self.send_response(code)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
 
     def do_GET(self):
         self.send_response(200)
