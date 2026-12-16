@@ -4,6 +4,7 @@ DEV_CLUSTER ?= poc-dev
 PROD_CONTEXT ?= kind-$(PROD_CLUSTER)
 DEV_CONTEXT ?= kind-$(DEV_CLUSTER)
 GITOPS_REPO ?= https://github.com/victor-ln/gitops-manifests.git
+GRAFANA_CHART_VERSION ?= 15.1.0
 
 # =============================================================================
 # Orquestrador do laboratório. O PROVISIONAMENTO mora aqui; a EXECUÇÃO dos
@@ -188,7 +189,7 @@ bao-setup:
 # -----------------------------------------------------------------------------
 monitoring-install:
 	helm repo add influxdata https://helm.influxdata.com/
-	helm repo add grafana https://grafana.github.io/helm-charts
+	helm repo add grafana-community https://grafana-community.github.io/helm-charts
 	helm repo update
 
 monitoring-up: monitoring-install
@@ -201,7 +202,8 @@ monitoring-up: monitoring-install
 	$(MAKE) grafana-dashboard-config
 
 	# Instala o Grafana
-	helm install grafana grafana/grafana \
+	helm install grafana grafana-community/grafana \
+	  --version $(GRAFANA_CHART_VERSION) \
 	  --namespace monitoring \
 	  -f monitoring/grafana-values.yaml
 
