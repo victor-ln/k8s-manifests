@@ -14,3 +14,9 @@ configMapGenerator:
   - name: dashboard-red-servicos
     files:
       - red-servicos.json
+  - name: dashboard-slo
+    files:
+      - slo.json
+  - name: dashboard-cardinality
+    files:
+      - cardinality.json

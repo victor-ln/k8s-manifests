@@ -21,6 +21,90 @@ windowsMonitoring:
 
 alertmanager:
   enabled: true
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: "null"
+      group_by:
+        - namespace
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 12h
+      routes:
+        - receiver: watchdog
+          matchers:
+            - alertname = "Watchdog"
+          group_by:
+            - alertname
+          group_wait: 0s
+          group_interval: 1m
+          repeat_interval: 2m
+        - receiver: page
+          matchers:
+            - severity = "page"
+          group_by:
+            - alertname
+            - sloth_id
+          group_wait: 10s
+          group_interval: 1m
+          repeat_interval: 30m
+        - receiver: ticket
+          matchers:
+            - severity = "ticket"
+          group_by:
+            - alertname
+            - sloth_id
+          group_wait: 1m
+          group_interval: 5m
+          repeat_interval: 4h
+    inhibit_rules:
+      - source_matchers:
+          - severity = "page"
+          - sloth_id =~ ".+"
+        target_matchers:
+          - severity = "ticket"
+          - sloth_id =~ ".+"
+        equal:
+          - sloth_id
+      - source_matchers:
+          - severity = "critical"
+        target_matchers:
+          - severity =~ "warning|info"
+        equal:
+          - namespace
+          - alertname
+      - source_matchers:
+          - severity = "warning"
+        target_matchers:
+          - severity = "info"
+        equal:
+          - namespace
+          - alertname
+      - source_matchers:
+          - alertname = "InfoInhibitor"
+        target_matchers:
+          - severity = "info"
+        equal:
+          - namespace
+      - target_matchers:
+          - alertname = "InfoInhibitor"
+    receivers:
+      - name: "null"
+      - name: watchdog
+        webhook_configs:
+          - url: http://alert-receiver.observability.svc.cluster.local:8080/watchdog
+            send_resolved: false
+      - name: page
+        webhook_configs:
+          - url: http://alert-receiver.observability.svc.cluster.local:8080/page
+            send_resolved: true
+      - name: ticket
+        webhook_configs:
+          - url: http://alert-receiver.observability.svc.cluster.local:8080/ticket
+            send_resolved: true
+    templates:
+      - /etc/alertmanager/config/*.tmpl
   alertmanagerSpec:
     replicas: 1
     retention: 72h
@@ -93,6 +177,10 @@ prometheus:
       maxSize: 100000
     tsdb:
       outOfOrderTimeWindow: 30m
+    enforcedSampleLimit: 50000
+    enforcedLabelLimit: 30
+    enforcedLabelNameLengthLimit: 128
+    enforcedLabelValueLengthLimit: 1024
     ruleSelectorNilUsesHelmValues: false
     serviceMonitorSelectorNilUsesHelmValues: false
     podMonitorSelectorNilUsesHelmValues: false

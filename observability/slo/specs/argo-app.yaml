@@ -1,0 +1,60 @@
+apiVersion: sloth.slok.dev/v1
+kind: PrometheusServiceLevel
+metadata:
+  name: slo-argo-app
+  namespace: observability
+spec:
+  service: argo-app
+  sloPlugins:
+    chain:
+      - id: sloth.dev/core/sli_rules/v1
+        config:
+          disableOptimized: true
+  slos:
+    - name: availability
+      objective: 99.5
+      description: Fração das chamadas recebidas pelo argo-app (span SERVER, fora as probes em /health) que terminam sem status de erro, medida nas span metrics do Tempo.
+      sli:
+        events:
+          errorQuery: |
+            sum(rate(traces_spanmetrics_calls_total{service="argo-app", span_kind="SPAN_KIND_SERVER", span_name!~"(GET )?/health", status_code="STATUS_CODE_ERROR"}[{{.window}}]))
+            or on() vector(0)
+          totalQuery: |
+            sum(rate(traces_spanmetrics_calls_total{service="argo-app", span_kind="SPAN_KIND_SERVER", span_name!~"(GET )?/health"}[{{.window}}]))
+      alerting:
+        name: ArgoAppAvailabilityBudgetBurn
+        labels:
+          category: slo
+        annotations:
+          summary: O argo-app está queimando o orçamento de erro de disponibilidade rápido demais.
+          description: 'Taxa de erro de {{ $value | humanizePercentage }} na janela curta; o objetivo é 99,5% de respostas sem erro em 30 dias.'
+        pageAlert:
+          labels:
+            severity: page
+        ticketAlert:
+          labels:
+            severity: ticket
+    - name: latency
+      objective: 99
+      description: Fração das chamadas recebidas pelo argo-app (span SERVER, fora as probes em /health) que terminam em até 512 ms, contada no bucket le="0.512" do histograma de span metrics do Tempo.
+      sli:
+        events:
+          errorQuery: |
+            sum(rate(traces_spanmetrics_latency_count{service="argo-app", span_kind="SPAN_KIND_SERVER", span_name!~"(GET )?/health"}[{{.window}}]))
+            -
+            sum(rate(traces_spanmetrics_latency_bucket{service="argo-app", span_kind="SPAN_KIND_SERVER", span_name!~"(GET )?/health", le="0.512"}[{{.window}}]))
+          totalQuery: |
+            sum(rate(traces_spanmetrics_latency_count{service="argo-app", span_kind="SPAN_KIND_SERVER", span_name!~"(GET )?/health"}[{{.window}}]))
+      alerting:
+        name: ArgoAppLatencyBudgetBurn
+        labels:
+          category: slo
+        annotations:
+          summary: O argo-app está queimando o orçamento de erro de latência rápido demais.
+          description: '{{ $value | humanizePercentage }} das chamadas passaram de 512 ms na janela curta; o objetivo é 99% em até 512 ms em 30 dias.'
+        pageAlert:
+          labels:
+            severity: page
+        ticketAlert:
+          labels:
+            severity: ticket

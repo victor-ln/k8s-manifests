@@ -1,0 +1,78 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cardinality
+spec:
+  groups:
+    - name: cardinality-recordings
+      interval: 2m
+      rules:
+        - record: cardinality:series_per_metric:count
+          expr: label_replace(count by (__name__) ({__name__=~".+"}), "metric", "$1", "__name__", "(.+)")
+        - record: cardinality:span_names_per_service:count
+          expr: count by (service) (count by (service, span_name) (traces_spanmetrics_calls_total))
+    - name: cardinality-alerts
+      rules:
+        - alert: CardinalityHeadSeriesGrowth
+          expr: |
+            (
+              prometheus_tsdb_head_series{job="kps-prometheus"}
+              - prometheus_tsdb_head_series{job="kps-prometheus"} offset 1h
+            ) > 0.25 * (prometheus_tsdb_head_series{job="kps-prometheus"} offset 1h)
+            and
+            (
+              prometheus_tsdb_head_series{job="kps-prometheus"}
+              - prometheus_tsdb_head_series{job="kps-prometheus"} offset 1h
+            ) > 10000
+          for: 10m
+          labels:
+            severity: ticket
+            category: cardinality
+          annotations:
+            summary: A cabeça do TSDB do Prometheus cresceu mais de 25% na última hora.
+            description: '{{ $value | humanize }} séries a mais que há uma hora. Veja o painel Cardinality e a página /tsdb-status do Prometheus para achar a métrica e o rótulo responsáveis.'
+        - alert: CardinalityMetricExplosion
+          expr: |
+            (
+              cardinality:series_per_metric:count
+              - (cardinality:series_per_metric:count offset 1h or on (metric) 0 * cardinality:series_per_metric:count)
+            ) > 2000
+            and on ()
+            count(cardinality:series_per_metric:count offset 1h) > 0
+          for: 5m
+          labels:
+            severity: ticket
+            category: cardinality
+          annotations:
+            summary: 'A métrica {{ $labels.metric }} ganhou mais de 2000 séries na última hora.'
+            description: '{{ $value | humanize }} séries novas em {{ $labels.metric }}. Um rótulo com valor livre (caminho bruto, id, usuário) costuma ser a causa; compare os rótulos dela no painel Cardinality.'
+        - alert: CardinalityScrapeLimitHit
+          expr: |
+            label_replace(increase(prometheus_target_scrapes_exceeded_sample_limit_total{job="kps-prometheus"}[10m]) > 0, "limit", "samples", "", "")
+            or
+            label_replace(increase(prometheus_target_scrape_pool_exceeded_label_limits_total{job="kps-prometheus"}[10m]) > 0, "limit", "labels", "", "")
+          for: 1m
+          labels:
+            severity: ticket
+            category: cardinality
+          annotations:
+            summary: 'Um alvo de scrape estourou o limite de {{ $labels.limit }} e teve a coleta descartada.'
+            description: 'O Prometheus descartou scrapes inteiros por passar do enforcedSampleLimit ou dos limites de rótulos. O alvo aparece com up == 0; scrape_samples_scraped mostra quantas amostras ele tentou entregar.'
+        - alert: CardinalityTempoLabelLimited
+          expr: sum by (label_name) (increase(tempo_metrics_generator_registry_label_values_limited_total[10m])) > 0
+          for: 1m
+          labels:
+            severity: ticket
+            category: cardinality
+          annotations:
+            summary: 'O metrics-generator do Tempo está trocando valores do rótulo {{ $labels.label_name }} por __cardinality_overflow__.'
+            description: 'O rótulo {{ $labels.label_name }} passou de max_cardinality_per_label nas span metrics. Os SLIs seguem corretos porque o rótulo service é preservado, mas o RED por {{ $labels.label_name }} perde detalhe.'
+        - alert: CardinalityTempoSeriesLimited
+          expr: sum(increase(tempo_metrics_generator_registry_series_limited_total[10m])) > 0
+          for: 1m
+          labels:
+            severity: ticket
+            category: cardinality
+          annotations:
+            summary: O metrics-generator do Tempo atingiu max_active_series.
+            description: 'Séries novas estão indo para a série de transbordo metric_overflow="true", que não tem o rótulo service: os SLIs de span metrics passam a subcontar o tráfego novo.'
