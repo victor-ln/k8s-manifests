@@ -11,6 +11,10 @@ KPS_CHART_VERSION ?= 96.3.0
 TEMPO_CHART_VERSION ?= 3.2.2
 LOKI_CHART_VERSION ?= 22.1.1
 OTEL_COLLECTOR_CHART_VERSION ?= 0.185.0
+SLOTH ?= sloth
+SLOTH_VERSION ?= v0.16.0
+SLO_SPECS_DIR ?= observability/slo/specs
+SLO_RULES_DIR ?= observability/slo/rules
 
 # =============================================================================
 # Orquestrador do laboratório. O PROVISIONAMENTO mora aqui; a EXECUÇÃO dos
@@ -237,7 +241,7 @@ monitoring-forward-grafana: guard-kind-context
 	# Abre a porta do Grafana para você acessar no navegador (localhost:3000)
 	kubectl --context $(PROD_CONTEXT) port-forward svc/grafana 3000:80 -n monitoring
 
-.PHONY: obs-install obs-up obs-metrics-up obs-traces-up obs-logs-up obs-collector-up obs-grafana-up obs-down obs-grafana-down obs-status obs-forward-grafana obs-forward-prometheus obs-forward-alertmanager
+.PHONY: obs-install obs-up obs-metrics-up obs-traces-up obs-logs-up obs-collector-up obs-alerting-up obs-grafana-up obs-down obs-alerting-down obs-grafana-down obs-status obs-alerting-logs obs-forward-grafana obs-forward-prometheus obs-forward-alertmanager slo-sloth-version slo-generate slo-check
 
 obs-install:
 	helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
@@ -245,7 +249,7 @@ obs-install:
 	helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
 	helm repo update prometheus-community grafana-community open-telemetry
 
-obs-up: obs-install obs-metrics-up obs-traces-up obs-logs-up obs-collector-up obs-grafana-up
+obs-up: obs-install obs-metrics-up obs-traces-up obs-logs-up obs-collector-up obs-alerting-up obs-grafana-up
 
 obs-metrics-up: guard-kind-context obs-install
 	helm --kube-context $(OBS_CONTEXT) upgrade --install kps prometheus-community/kube-prometheus-stack \
@@ -272,6 +276,37 @@ obs-collector-up: guard-kind-context obs-install
 	  --namespace observability --create-namespace \
 	  -f observability/otel-collector-values.yaml
 
+obs-alerting-up: guard-kind-context
+	kubectl --context $(OBS_CONTEXT) apply -k observability/alerting
+	kubectl --context $(OBS_CONTEXT) apply -k observability/slo
+	kubectl --context $(OBS_CONTEXT) -n observability rollout status deployment/alert-receiver --timeout=120s
+
+obs-alerting-down: guard-kind-context
+	kubectl --context $(OBS_CONTEXT) delete -k observability/slo --ignore-not-found
+	kubectl --context $(OBS_CONTEXT) delete -k observability/alerting --ignore-not-found
+
+obs-alerting-logs: guard-kind-context
+	kubectl --context $(OBS_CONTEXT) -n observability logs -f deployment/alert-receiver
+
+slo-sloth-version:
+	@v="$$($(SLOTH) version 2>/dev/null)"; \
+	if [ "$$v" != "$(SLOTH_VERSION)" ]; then \
+	  echo "ERRO: '$(SLOTH)' responde versão '$$v'; as regras versionadas são geradas com o Sloth $(SLOTH_VERSION)." >&2; exit 1; \
+	fi
+
+slo-generate: slo-sloth-version
+	$(SLOTH) generate --no-log -i $(SLO_SPECS_DIR) -o $(SLO_RULES_DIR)
+
+slo-check: slo-sloth-version
+	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
+	$(SLOTH) validate --no-log -i $(SLO_SPECS_DIR) || exit 1; \
+	$(SLOTH) generate --no-log -i $(SLO_SPECS_DIR) -o "$$tmp" || exit 1; \
+	if diff -ru $(SLO_RULES_DIR) "$$tmp"; then \
+	  echo "OK: $(SLO_RULES_DIR) está em dia com $(SLO_SPECS_DIR)."; \
+	else \
+	  echo "ERRO: regras de SLO desatualizadas; rode 'make slo-generate' e versione o resultado." >&2; exit 1; \
+	fi
+
 obs-grafana-up: guard-kind-context obs-install
 	kubectl --context $(OBS_CONTEXT) create namespace monitoring --dry-run=client -o yaml | kubectl --context $(OBS_CONTEXT) apply -f -
 	kubectl --context $(OBS_CONTEXT) create configmap k6-dashboard \
@@ -284,7 +319,7 @@ obs-grafana-up: guard-kind-context obs-install
 	  -f observability/grafana-values.yaml
 	kubectl --context $(OBS_CONTEXT) apply -k observability/dashboards
 
-obs-down: guard-kind-context obs-grafana-down
+obs-down: guard-kind-context obs-grafana-down obs-alerting-down
 	helm --kube-context $(OBS_CONTEXT) uninstall otel-collector --namespace observability --ignore-not-found
 	helm --kube-context $(OBS_CONTEXT) uninstall loki --namespace observability --ignore-not-found
 	helm --kube-context $(OBS_CONTEXT) uninstall tempo --namespace observability --ignore-not-found
@@ -357,6 +392,6 @@ watch-all: guard-kind-context
 # Variáveis de linha de comando (ex.: NAMESPACE=foo, ESPERA=90) propagam ao
 # sub-make automaticamente.
 # -----------------------------------------------------------------------------
-.PHONY: test test-db-pvc test-bao-rotation watch-bao-rotation k6-config run-k6-tests clean-k6-tests
-test test-db-pvc test-bao-rotation watch-bao-rotation k6-config run-k6-tests clean-k6-tests: guard-kind-context
-	$(MAKE) -C tests $@ PROD_CONTEXT=$(PROD_CONTEXT)
+.PHONY: test test-db-pvc test-bao-rotation watch-bao-rotation k6-config run-k6-tests clean-k6-tests run-k6-slo clean-k6-slo
+test test-db-pvc test-bao-rotation watch-bao-rotation k6-config run-k6-tests clean-k6-tests run-k6-slo clean-k6-slo: guard-kind-context
+	$(MAKE) -C tests $@ PROD_CONTEXT=$(PROD_CONTEXT) OBS_CONTEXT=$(OBS_CONTEXT)
