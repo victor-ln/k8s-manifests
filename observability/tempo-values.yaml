@@ -33,6 +33,9 @@ tempo:
         processors:
           - service-graphs
           - span-metrics
+        max_active_series: 20000
+        max_cardinality_per_label: 200
+        span_name_sanitization: dry_run
 
 persistence:
   enabled: true
