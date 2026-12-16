@@ -15,6 +15,12 @@
 
 set -euo pipefail
 
+KUBE_CONTEXT="${KUBE_CONTEXT:-kind-poc-prod}"
+case "$KUBE_CONTEXT" in
+  kind-?*) ;;
+  *) echo "ERRO: contexto '$KUBE_CONTEXT' não é de um cluster kind (kind-*); abortando." >&2; exit 1 ;;
+esac
+KUBECTL=(kubectl --context "$KUBE_CONTEXT")
 BAO_NS="security"
 BAO_POD="bao-openbao-0"
 INFLUX_NS="monitoring"
@@ -24,7 +30,7 @@ BUCKET="k6"
 V1_USER="k6"
 
 echo "Lendo a credencial do k6 a partir do OpenBao (fonte da verdade)..."
-V1_PASSWORD=$(kubectl exec "$BAO_POD" -n "$BAO_NS" -- bao kv get -field=INFLUX_TOKEN secret/monitoramento)
+V1_PASSWORD=$("${KUBECTL[@]}" exec "$BAO_POD" -n "$BAO_NS" -- bao kv get -field=INFLUX_TOKEN secret/monitoramento)
 
 if [ -z "$V1_PASSWORD" ]; then
   echo "ERRO: INFLUX_TOKEN vazio no OpenBao. Rode 'make bao-setup' antes."
@@ -32,10 +38,10 @@ if [ -z "$V1_PASSWORD" ]; then
 fi
 
 echo "Aguardando o InfluxDB ficar pronto..."
-kubectl wait --for=condition=Ready "pod/$INFLUX_POD" -n "$INFLUX_NS" --timeout=120s
+"${KUBECTL[@]}" wait --for=condition=Ready "pod/$INFLUX_POD" -n "$INFLUX_NS" --timeout=120s
 
 echo "Descobrindo o ID do bucket '$BUCKET'..."
-BUCKET_ID=$(kubectl exec "$INFLUX_POD" -n "$INFLUX_NS" -- \
+BUCKET_ID=$("${KUBECTL[@]}" exec "$INFLUX_POD" -n "$INFLUX_NS" -- \
   influx bucket list --name "$BUCKET" --org "$ORG" --hide-headers | awk '{print $1}')
 
 if [ -z "$BUCKET_ID" ]; then
@@ -44,14 +50,14 @@ if [ -z "$BUCKET_ID" ]; then
 fi
 
 # Já existe o usuário v1 'k6'? Se sim apenas re-sincroniza a senha com o OpenBao.
-if kubectl exec "$INFLUX_POD" -n "$INFLUX_NS" -- \
+if "${KUBECTL[@]}" exec "$INFLUX_POD" -n "$INFLUX_NS" -- \
      influx v1 auth list --org "$ORG" --hide-headers | grep -qw "$V1_USER"; then
   echo "Usuário v1 '$V1_USER' já existe; sincronizando a senha com o OpenBao..."
-  kubectl exec "$INFLUX_POD" -n "$INFLUX_NS" -- \
+  "${KUBECTL[@]}" exec "$INFLUX_POD" -n "$INFLUX_NS" -- \
     influx v1 auth set-password --username "$V1_USER" --password "$V1_PASSWORD"
 else
   echo "Criando usuário v1 '$V1_USER' (read/write no bucket '$BUCKET')..."
-  kubectl exec "$INFLUX_POD" -n "$INFLUX_NS" -- \
+  "${KUBECTL[@]}" exec "$INFLUX_POD" -n "$INFLUX_NS" -- \
     influx v1 auth create \
       --username "$V1_USER" \
       --password "$V1_PASSWORD" \

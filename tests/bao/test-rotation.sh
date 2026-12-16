@@ -20,23 +20,23 @@ echo "[1/5] Encurtando a role para default_ttl=30s / max_ttl=1m..."
 set_role_ttl "30s" "1m" >/dev/null
 
 echo "[2/5] Reiniciando a API para os Pods pegarem o lease curto (estado servidor≠cliente)..."
-kubectl rollout restart deployment/api-podinfo -n prod-apps
-kubectl rollout status deployment/api-podinfo -n prod-apps --timeout=120s
+"${KUBECTL[@]}" rollout restart deployment/api-podinfo -n prod-apps
+"${KUBECTL[@]}" rollout status deployment/api-podinfo -n prod-apps --timeout=120s
 
 # Descobre o Pod e a credencial EXATA que o cofre gerou para ele
-API_POD=$(kubectl get pods -n prod-apps -l app=podinfo -o jsonpath="{.items[0].metadata.name}")
-DB_USER=$(kubectl exec "$API_POD" -c backend -n prod-apps -- cat /vault/secrets/db-creds.env | grep DB_USER | cut -d '"' -f 2)
+API_POD=$("${KUBECTL[@]}" get pods -n prod-apps -l app=podinfo -o jsonpath="{.items[0].metadata.name}")
+DB_USER=$("${KUBECTL[@]}" exec "$API_POD" -c backend -n prod-apps -- cat /vault/secrets/db-creds.env | grep DB_USER | cut -d '"' -f 2)
 if [ -z "$DB_USER" ]; then
   echo "❌ Não consegui extrair DB_USER. O Database Engine do OpenBao está configurado?"
   exit 1
 fi
 
 echo "[3/5] Confirmando que '$DB_USER' existe no PostgreSQL (com validade)..."
-kubectl exec postgres-0 -n database -- psql -U postgres -d meubanco -c \
+"${KUBECTL[@]}" exec postgres-0 -n database -- psql -U postgres -d meubanco -c \
   "SELECT rolname, rolvaliduntil FROM pg_roles WHERE rolname = '$DB_USER';"
 
 echo "[4/5] Simulando incidente de segurança (deletando o Pod $API_POD)..."
-kubectl delete pod "$API_POD" -n prod-apps
+"${KUBECTL[@]}" delete pod "$API_POD" -n prod-apps
 
 echo "Aguardando ${ESPERA}s para o lease expirar e o OpenBao revogar..."
 sleep "$ESPERA"
@@ -44,7 +44,7 @@ sleep "$ESPERA"
 # Assertion correta: checamos o usuário EXATO comprometido (não um LIKE, que
 # pegaria a credencial nova que o Pod recriado acabou de receber).
 echo "[5/5] O usuário comprometido '$DB_USER' ainda existe no banco?"
-SOBROU=$(kubectl exec postgres-0 -n database -- psql -U postgres -d meubanco -tAc \
+SOBROU=$("${KUBECTL[@]}" exec postgres-0 -n database -- psql -U postgres -d meubanco -tAc \
   "SELECT 1 FROM pg_roles WHERE rolname = '$DB_USER';")
 
 echo "================================================="

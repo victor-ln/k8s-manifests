@@ -5,6 +5,7 @@ PROD_CONTEXT ?= kind-$(PROD_CLUSTER)
 DEV_CONTEXT ?= kind-$(DEV_CLUSTER)
 GITOPS_REPO ?= https://github.com/victor-ln/gitops-manifests.git
 OBS_CONTEXT ?= $(DEV_CONTEXT)
+INSPECT_CONTEXT ?= $(PROD_CONTEXT)
 GRAFANA_CHART_VERSION ?= 15.1.0
 KPS_CHART_VERSION ?= 96.3.0
 TEMPO_CHART_VERSION ?= 3.2.2
@@ -18,6 +19,15 @@ OTEL_COLLECTOR_CHART_VERSION ?= 0.185.0
 # =============================================================================
 
 all: setup-up-all
+
+.PHONY: guard-kind-context
+guard-kind-context:
+	@for ctx in "$(PROD_CONTEXT)" "$(DEV_CONTEXT)" "$(OBS_CONTEXT)" "$(INSPECT_CONTEXT)"; do \
+	  case "$$ctx" in \
+	    kind-?*) ;; \
+	    *) echo "ERRO: contexto '$$ctx' não é de um cluster kind (kind-*); nada foi executado." >&2; exit 1 ;; \
+	  esac; \
+	done
 
 # Sobe a stack de INFRA na ordem de dependência. As APLICAÇÕES (argocd-app e
 # podinfo) sobem pelo ArgoCD a partir do repo gitops-manifests — ver
@@ -35,23 +45,23 @@ cluster-up: prod-cluster-up
 
 clusters-up: prod-cluster-up dev-cluster-up
 
-prod-cluster-up:
+prod-cluster-up: guard-kind-context
 	kind create cluster --config kind-prod-config.yaml --name $(PROD_CLUSTER)
 
-dev-cluster-up:
+dev-cluster-up: guard-kind-context
 	kind create cluster --config kind-dev-config.yaml --name $(DEV_CLUSTER)
 
-cluster-down:
+cluster-down: guard-kind-context
 	kind delete cluster --name $(PROD_CLUSTER)
 
-clusters-down:
+clusters-down: guard-kind-context
 	kind delete cluster --name $(DEV_CLUSTER) || true
 	kind delete cluster --name $(PROD_CLUSTER) || true
 
 # -----------------------------------------------------------------------------
 # Banco de dados (PostgreSQL — StatefulSet + PVC no namespace database)
 # -----------------------------------------------------------------------------
-db-up:
+db-up: guard-kind-context
 	kubectl --context $(PROD_CONTEXT) apply -f database/
 	# Aguarda o banco nascer para evitar falhas no script do OpenBao
 	kubectl --context $(PROD_CONTEXT) rollout status statefulset/postgres -n database --timeout=120s
@@ -61,7 +71,7 @@ db-up:
 # -----------------------------------------------------------------------------
 ingress-up: prod-ingress-up
 
-prod-ingress-up:
+prod-ingress-up: guard-kind-context
 	helm repo add traefik https://traefik.github.io/charts
 	helm repo update
 	# Usamos hostPort=80 para que o Traefik se conecte diretamente à porta mapeada pelo Kind
@@ -70,7 +80,7 @@ prod-ingress-up:
 	  --set ports.web.hostPort=80 \
 	  --set ports.websecure.hostPort=443
 
-dev-ingress-up:
+dev-ingress-up: guard-kind-context
 	helm repo add traefik https://traefik.github.io/charts
 	helm repo update
 	helm --kube-context $(DEV_CONTEXT) upgrade --install traefik traefik/traefik \
@@ -78,13 +88,13 @@ dev-ingress-up:
 	  --set ports.web.hostPort=80 \
 	  --set ports.websecure.hostPort=443
 
-argocd-install:
+argocd-install: guard-kind-context
 	kubectl --context $(PROD_CONTEXT) create namespace argocd || true
 	kubectl --context $(PROD_CONTEXT) apply -n argocd --server-side -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
 	# Aguarda os pods principais do ArgoCD subirem
 	kubectl --context $(PROD_CONTEXT) wait --for=condition=Ready pod -l app.kubernetes.io/name=argocd-server -n argocd --timeout=120s
 
-argocd-register-dev:
+argocd-register-dev: guard-kind-context
 	kubectl --context $(DEV_CONTEXT) -n kube-system create serviceaccount argocd-manager --dry-run=client -o yaml | kubectl --context $(DEV_CONTEXT) apply -f -
 	kubectl --context $(DEV_CONTEXT) create clusterrolebinding argocd-manager-cluster-admin \
 	  --clusterrole=cluster-admin \
@@ -99,17 +109,17 @@ argocd-register-dev:
 	  --dry-run=client -o yaml | kubectl --context $(PROD_CONTEXT) apply -f -
 	kubectl --context $(PROD_CONTEXT) -n argocd label secret cluster-$(DEV_CLUSTER) argocd.argoproj.io/secret-type=cluster --overwrite
 
-argocd-bootstrap:
+argocd-bootstrap: guard-kind-context
 	kubectl --context $(PROD_CONTEXT) -n argocd apply -f bootstrap/argocd/argocd-cm-customizations.yaml
 	kubectl --context $(PROD_CONTEXT) -n argocd apply -f bootstrap/argocd/poc-project.yaml
 	kubectl --context $(PROD_CONTEXT) -n argocd apply -f bootstrap/argocd/app-root.yaml
 
-argocd-pass:
+argocd-pass: guard-kind-context
 	# O ArgoCD gera uma senha inicial aleatória. Este comando extrai essa senha do cofre interno do K8s
 	@echo "A senha do usuário 'admin' é:"
 	@kubectl --context $(PROD_CONTEXT) -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d; echo ""
 
-argocd-forward:
+argocd-forward: guard-kind-context
 	# Libera o acesso à interface visual do ArgoCD
 	kubectl --context $(PROD_CONTEXT) port-forward svc/argocd-server -n argocd 8080:443
 
@@ -117,23 +127,23 @@ eso-install:
 	helm repo add external-secrets https://charts.external-secrets.io
 	helm repo update
 
-prod-eso-up: eso-install
+prod-eso-up: guard-kind-context eso-install
 	helm --kube-context $(PROD_CONTEXT) upgrade --install external-secrets external-secrets/external-secrets \
 	  --namespace external-secrets --create-namespace \
 	  --set installCRDs=true
 	kubectl --context $(PROD_CONTEXT) -n external-secrets rollout status deployment/external-secrets --timeout=120s
 
-dev-eso-up: eso-install
+dev-eso-up: guard-kind-context eso-install
 	helm --kube-context $(DEV_CONTEXT) upgrade --install external-secrets external-secrets/external-secrets \
 	  --namespace external-secrets --create-namespace \
 	  --set installCRDs=true
 	kubectl --context $(DEV_CONTEXT) -n external-secrets rollout status deployment/external-secrets --timeout=120s
 
-prod-eso-store-up:
+prod-eso-store-up: guard-kind-context
 	kubectl --context $(PROD_CONTEXT) apply -f bootstrap/external-secrets/openbao-token.yaml
 	kubectl --context $(PROD_CONTEXT) apply -f bootstrap/external-secrets/store-prod.yaml
 
-dev-eso-store-up:
+dev-eso-store-up: guard-kind-context
 	kubectl --context $(DEV_CONTEXT) apply -f bootstrap/external-secrets/openbao-token.yaml
 	kubectl --context $(DEV_CONTEXT) apply -f bootstrap/external-secrets/openbao-prod-endpoint-dev.yaml
 	PROD_NODE_IP=$$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $(PROD_CLUSTER)-control-plane); \
@@ -155,12 +165,12 @@ reflector-install:
 	helm repo add emberstack https://emberstack.github.io/helm-charts
 	helm repo update
 
-prod-reflector-up: reflector-install
+prod-reflector-up: guard-kind-context reflector-install
 	helm --kube-context $(PROD_CONTEXT) upgrade --install reflector emberstack/reflector \
 	  --namespace reflector --create-namespace
 	kubectl --context $(PROD_CONTEXT) apply -f bootstrap/reflector/shared-secrets.yaml
 
-dev-reflector-up: reflector-install
+dev-reflector-up: guard-kind-context reflector-install
 	helm --kube-context $(DEV_CONTEXT) upgrade --install reflector emberstack/reflector \
 	  --namespace reflector --create-namespace
 	kubectl --context $(DEV_CONTEXT) apply -f bootstrap/reflector/shared-secrets.yaml
@@ -172,13 +182,13 @@ bao-install:
 	helm repo add openbao https://openbao.github.io/openbao-helm
 	helm repo update
 
-bao-up: bao-install
+bao-up: guard-kind-context bao-install
 	helm --kube-context $(PROD_CONTEXT) upgrade --install bao openbao/openbao \
 	  --version 0.28.3 \
 	  -f openbao/values.yaml \
 	  --namespace security --create-namespace
 
-bao-setup:
+bao-setup: guard-kind-context
 	KUBE_CONTEXT=$(PROD_CONTEXT) bash openbao/setup.sh
 	# Rollout status aguarda a criação real do recurso sem falhar prematuramente
 	kubectl --context $(PROD_CONTEXT) rollout status deployment/bao-openbao-agent-injector -n security --timeout=120s
@@ -197,35 +207,35 @@ monitoring-install:
 	helm repo add grafana-community https://grafana-community.github.io/helm-charts
 	helm repo update
 
-monitoring-up: monitoring-install
+monitoring-up: guard-kind-context monitoring-install
 	# Instala o InfluxDB v2 (cria o namespace monitoring)
-	helm install influxdb influxdata/influxdb2 \
+	helm --kube-context $(PROD_CONTEXT) install influxdb influxdata/influxdb2 \
 	  --namespace monitoring --create-namespace \
 	  -f monitoring/influxdb-values.yaml
 
 	# Provisiona o dashboard do k6 ANTES do Grafana (é montado como volume no install)
-	$(MAKE) grafana-dashboard-config
+	$(MAKE) grafana-dashboard-config PROD_CONTEXT=$(PROD_CONTEXT)
 
 	# Instala o Grafana
-	helm install grafana grafana-community/grafana \
+	helm --kube-context $(PROD_CONTEXT) install grafana grafana-community/grafana \
 	  --version $(GRAFANA_CHART_VERSION) \
 	  --namespace monitoring \
 	  -f monitoring/grafana-values.yaml
 
 # Cria no InfluxDB o usuário v1 que o k6 usa para gravar; a senha vem do OpenBao.
 # Rode depois de 'monitoring-up' e 'bao-setup' (depende do segredo no OpenBao).
-monitoring-setup: grafana-dashboard-config
-	bash monitoring/setup.sh
+monitoring-setup: guard-kind-context grafana-dashboard-config
+	KUBE_CONTEXT=$(PROD_CONTEXT) bash monitoring/setup.sh
 
 # (Re)cria o ConfigMap com o JSON do dashboard que o Grafana provisiona via volume
-grafana-dashboard-config:
-	kubectl create configmap k6-dashboard \
+grafana-dashboard-config: guard-kind-context
+	kubectl --context $(PROD_CONTEXT) create configmap k6-dashboard \
 	  --from-file=grafana-k6-dashboard.json=monitoring/grafana-k6-dashboard.json \
-	  -n monitoring --dry-run=client -o yaml | kubectl apply -f -
+	  -n monitoring --dry-run=client -o yaml | kubectl --context $(PROD_CONTEXT) apply -f -
 
-monitoring-forward-grafana:
+monitoring-forward-grafana: guard-kind-context
 	# Abre a porta do Grafana para você acessar no navegador (localhost:3000)
-	kubectl port-forward svc/grafana 3000:80 -n monitoring
+	kubectl --context $(PROD_CONTEXT) port-forward svc/grafana 3000:80 -n monitoring
 
 .PHONY: obs-install obs-up obs-metrics-up obs-traces-up obs-logs-up obs-collector-up obs-grafana-up obs-down obs-grafana-down obs-status obs-forward-grafana obs-forward-prometheus obs-forward-alertmanager
 
@@ -237,32 +247,32 @@ obs-install:
 
 obs-up: obs-install obs-metrics-up obs-traces-up obs-logs-up obs-collector-up obs-grafana-up
 
-obs-metrics-up: obs-install
+obs-metrics-up: guard-kind-context obs-install
 	helm --kube-context $(OBS_CONTEXT) upgrade --install kps prometheus-community/kube-prometheus-stack \
 	  --version $(KPS_CHART_VERSION) \
 	  --namespace observability --create-namespace \
 	  -f observability/kube-prometheus-stack-values.yaml \
 	  --wait --timeout 10m
 
-obs-traces-up: obs-install
+obs-traces-up: guard-kind-context obs-install
 	helm --kube-context $(OBS_CONTEXT) upgrade --install tempo grafana-community/tempo \
 	  --version $(TEMPO_CHART_VERSION) \
 	  --namespace observability --create-namespace \
 	  -f observability/tempo-values.yaml
 
-obs-logs-up: obs-install
+obs-logs-up: guard-kind-context obs-install
 	helm --kube-context $(OBS_CONTEXT) upgrade --install loki grafana-community/loki \
 	  --version $(LOKI_CHART_VERSION) \
 	  --namespace observability --create-namespace \
 	  -f observability/loki-values.yaml
 
-obs-collector-up: obs-install
+obs-collector-up: guard-kind-context obs-install
 	helm --kube-context $(OBS_CONTEXT) upgrade --install otel-collector open-telemetry/opentelemetry-collector \
 	  --version $(OTEL_COLLECTOR_CHART_VERSION) \
 	  --namespace observability --create-namespace \
 	  -f observability/otel-collector-values.yaml
 
-obs-grafana-up: obs-install
+obs-grafana-up: guard-kind-context obs-install
 	kubectl --context $(OBS_CONTEXT) create namespace monitoring --dry-run=client -o yaml | kubectl --context $(OBS_CONTEXT) apply -f -
 	kubectl --context $(OBS_CONTEXT) create configmap k6-dashboard \
 	  --from-file=grafana-k6-dashboard.json=monitoring/grafana-k6-dashboard.json \
@@ -274,7 +284,7 @@ obs-grafana-up: obs-install
 	  -f observability/grafana-values.yaml
 	kubectl --context $(OBS_CONTEXT) apply -k observability/dashboards
 
-obs-down: obs-grafana-down
+obs-down: guard-kind-context obs-grafana-down
 	helm --kube-context $(OBS_CONTEXT) uninstall otel-collector --namespace observability --ignore-not-found
 	helm --kube-context $(OBS_CONTEXT) uninstall loki --namespace observability --ignore-not-found
 	helm --kube-context $(OBS_CONTEXT) uninstall tempo --namespace observability --ignore-not-found
@@ -282,7 +292,7 @@ obs-down: obs-grafana-down
 	kubectl --context $(OBS_CONTEXT) -n observability delete secret kps-admission --ignore-not-found
 	kubectl --context $(OBS_CONTEXT) -n observability delete pvc storage-loki-0 storage-tempo-0 prometheus-kps-db-prometheus-kps-0 --ignore-not-found
 
-obs-grafana-down: obs-install
+obs-grafana-down: guard-kind-context obs-install
 	kubectl --context $(OBS_CONTEXT) delete -k observability/dashboards --ignore-not-found
 	if helm --kube-context $(OBS_CONTEXT) status grafana --namespace monitoring >/dev/null 2>&1; then \
 	  helm --kube-context $(OBS_CONTEXT) upgrade grafana grafana-community/grafana \
@@ -291,17 +301,17 @@ obs-grafana-down: obs-install
 	    -f monitoring/grafana-values.yaml; \
 	fi
 
-obs-status:
+obs-status: guard-kind-context
 	kubectl --context $(OBS_CONTEXT) get pods,pvc -n observability
 	kubectl --context $(OBS_CONTEXT) get pods -n monitoring
 
-obs-forward-grafana:
+obs-forward-grafana: guard-kind-context
 	kubectl --context $(OBS_CONTEXT) port-forward svc/grafana 3000:80 -n monitoring
 
-obs-forward-prometheus:
+obs-forward-prometheus: guard-kind-context
 	kubectl --context $(OBS_CONTEXT) port-forward svc/kps-prometheus 9090:9090 -n observability
 
-obs-forward-alertmanager:
+obs-forward-alertmanager: guard-kind-context
 	kubectl --context $(OBS_CONTEXT) port-forward svc/kps-alertmanager 9093:9093 -n observability
 
 # -----------------------------------------------------------------------------
@@ -311,12 +321,12 @@ metrics-server-install:
 	helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/
 	helm repo update
 
-metrics-server-up: metrics-server-install
+metrics-server-up: guard-kind-context metrics-server-install
 	helm --kube-context $(PROD_CONTEXT) upgrade --install metrics-server metrics-server/metrics-server \
 	  -n kube-system \
 	  --set args={--kubelet-insecure-tls}
 
-dev-metrics-server-up: metrics-server-install
+dev-metrics-server-up: guard-kind-context metrics-server-install
 	helm --kube-context $(DEV_CONTEXT) upgrade --install metrics-server metrics-server/metrics-server \
 	  -n kube-system \
 	  --set args={--kubelet-insecure-tls}
@@ -324,23 +334,23 @@ dev-metrics-server-up: metrics-server-install
 # -----------------------------------------------------------------------------
 # Observação / atalhos de inspeção
 # -----------------------------------------------------------------------------
-watch-pod-info:
-	watch kubectl get pods -n prod-apps
+watch-pod-info: guard-kind-context
+	watch kubectl --context $(PROD_CONTEXT) get pods -n prod-apps
 
-list-pods:
-	kubectl get pods -n $(NAMESPACE)
+list-pods: guard-kind-context
+	kubectl --context $(INSPECT_CONTEXT) get pods -n $(NAMESPACE)
 
-top-pods:
-	kubectl get pods -n $(NAMESPACE)
+top-pods: guard-kind-context
+	kubectl --context $(INSPECT_CONTEXT) get pods -n $(NAMESPACE)
 
-hpa-pods:
-	kubectl get hpa -n $(NAMESPACE)
+hpa-pods: guard-kind-context
+	kubectl --context $(INSPECT_CONTEXT) get hpa -n $(NAMESPACE)
 
-top-hpa-pods:
-	kubectl get pods,hpa -n $(NAMESPACE)
+top-hpa-pods: guard-kind-context
+	kubectl --context $(INSPECT_CONTEXT) get pods,hpa -n $(NAMESPACE)
 
-watch-all:
-	watch kubectl get pods,hpa,jobs -n $(NAMESPACE)
+watch-all: guard-kind-context
+	watch kubectl --context $(INSPECT_CONTEXT) get pods,hpa,jobs -n $(NAMESPACE)
 
 # -----------------------------------------------------------------------------
 # Testes — encaminhados para tests/Makefile (mantém os comandos documentados).
@@ -348,5 +358,5 @@ watch-all:
 # sub-make automaticamente.
 # -----------------------------------------------------------------------------
 .PHONY: test test-db-pvc test-bao-rotation watch-bao-rotation k6-config run-k6-tests clean-k6-tests
-test test-db-pvc test-bao-rotation watch-bao-rotation k6-config run-k6-tests clean-k6-tests:
-	$(MAKE) -C tests $@
+test test-db-pvc test-bao-rotation watch-bao-rotation k6-config run-k6-tests clean-k6-tests: guard-kind-context
+	$(MAKE) -C tests $@ PROD_CONTEXT=$(PROD_CONTEXT)
