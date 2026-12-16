@@ -14,6 +14,10 @@ service:
   enabled: true
 
 ports:
+  otlp:
+    hostPort: null
+  otlp-http:
+    hostPort: null
   jaeger-compact:
     enabled: false
   jaeger-thrift:
@@ -27,6 +31,19 @@ ports:
 
 serviceMonitor:
   enabled: true
+
+networkPolicy:
+  enabled: true
+  allowIngressFrom:
+    - namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values:
+              - observability
+              - poc
+              - prod-apps
+              - argocd-app
 
 resources:
   requests:
